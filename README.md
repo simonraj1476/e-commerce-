@@ -4,7 +4,9 @@ A mobile-first React/Vite storefront with a Django REST API for an Indian superm
 
 ## Storefront design direction
 
-The visual direction is an original green-and-white grocery shopping experience: mobile-first navigation, clear aisles and search, responsive product cards, quick add-to-bag actions, and a separate role-aware administration workspace. These sources inform general e-commerce and grocery usability; the implementation uses original components, copy, and styling:
+The Pandiyan Stores storefront uses a Blinkit-inspired shopping layout with original store branding: a sticky delivery/search header, visual categories, a category rail, compact product cards, and a cart drawer. Home, categories, catalogue, search and the mobile cart all use the live API and the same persistent basket. The drawer refreshes stock and prices and checks the configured minimum order before checkout. Guests return to their intended page after signing in or registering. Existing legacy demo components remain isolated from the primary shopping flow. See [DESIGN.md](DESIGN.md) for the reference and adaptation choices.
+
+The supplied Blinkit app recording and these sources inform general e-commerce usability; the implementation uses original components, copy, and styling:
 
 - [Shopify store examples](https://www.shopify.com/in/examples)
 - [Simicart grocery app design](https://simicart.com/templates/grocery-app-design/)
@@ -24,7 +26,7 @@ The visual direction is an original green-and-white grocery shopping experience:
 cd backend
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-lock.txt
 Copy-Item .env.example .env
 py manage.py migrate
 py manage.py createsuperuser
@@ -37,20 +39,42 @@ For MySQL, create a database and user, then set `DB_ENGINE=mysql`, `DB_NAME`, `D
 
 ```powershell
 cd frontend
-npm install
+corepack pnpm install --frozen-lockfile
 Copy-Item .env.example .env
-npm run dev
+corepack pnpm dev
 ```
 
 Open the Vite URL (normally http://localhost:5173). The API defaults to http://localhost:8000/api/v1.
 
 ## Useful commands
 
-- `py manage.py test` — backend tests
-- `npm run build` — production frontend build
+- `py manage.py test --settings=config.test_settings` — backend tests
+- `corepack pnpm build` — production frontend build
 - `py manage.py createsuperuser` — create the first administrator securely; no administrator credentials are seeded
 
 OpenAPI documentation is available at `/api/schema/swagger-ui/` after starting Django.
+
+## Android app
+
+The Android app packages the existing Vite build; Django and its database remain separate services. The frontend declares pnpm as its package manager, so install dependencies with `corepack pnpm install --frozen-lockfile` from `frontend` (npm may fail against pnpm's linked `node_modules` tree).
+
+For an Android emulator, set the API base URL to the host machine alias before building:
+
+```powershell
+cd frontend
+Copy-Item .env.android.example .env.local
+npm run build
+npx cap sync android
+npx cap open android
+```
+
+The Android project is already generated in `frontend/android`. Only run `npx cap add android` if recreating the platform in a fresh frontend project. The sample `.env.android.example` points to `http://10.0.2.2:8000/api/v1`, the Android emulator's route to the development PC; it is not a production URL. For a physical device, use the PC's reachable LAN address in `VITE_API_BASE_URL`, run Django bound to `0.0.0.0:8000`, add that address to `DJANGO_ALLOWED_HOSTS`, and allow the development port through Windows Firewall. The Android debug manifest and WebView permit local HTTP for development only; release builds must use an HTTPS API.
+
+`VITE_API_BASE_URL` is public build-time configuration and must contain only the API base URL, never credentials. For production, set it to `https://<deployed-api-host>/api/v1` before `npm run build`. Configure the Django deployment's `DJANGO_ALLOWED_HOSTS` for its API host and `CORS_ALLOWED_ORIGINS` for the app's `https://localhost` origin plus any web storefront origins. Native API calls use bearer JWTs, so do not enable cookie credentials or weaken CSRF protections. Production HTTPS redirects, secure cookies, and HSTS remain enabled by Django when `DJANGO_DEBUG=False`.
+
+The app uses the platform secure-storage plugin for Android JWTs, Capacitor's Android back event, and the system browser for external HTTP(S) links. Product media must remain reachable from the configured API host or its existing CDN. Checkout currently supports Cash on Delivery and optional store wallet credit; no online payment gateway is implemented. Android Studio's Gradle sync/build is required after `npx cap sync android`.
+
+The native project starts at version `1.0` (version code `1`). Before each Play upload, increase both values in `android/app/build.gradle`. In Android Studio, create a private upload key with **Build > Generate Signed Bundle / APK > Android App Bundle**, then store the keystore and passwords outside source control. Use the signed `.aab` for Play Console internal testing; never commit signing keys or upload credentials. Confirm the application icon, splash, privacy-policy URL, store listing, and Play Data safety declarations with the app owner before submitting; no privacy URL or policy compliance is assumed here.
 
 ## Deploy on Vercel
 
@@ -83,7 +107,7 @@ runs both services locally.
 - `GET /api/v1/categories/`, `/products/`, `/products/{id}/`
 - `POST /api/v1/orders/`, `GET /api/v1/orders/`, `/orders/{id}/`
 - `GET /api/v1/referrals/me/`, `/referrals/me/rewards/`, `/referrals/me/wallet/`; `POST /api/v1/referrals/validate/`
-- `GET /api/v1/system-settings/public/` for Pandiyan Store contact and delivery details
+- `GET /api/v1/system-settings/public/` for Pandiyan Stores contact and delivery details
 - `/api/v1/admin/dashboard/`, `/admin/products/`, `/admin/categories/`, `/admin/orders/`
 - Referral administration under `/api/v1/admin/`: `/referrals/`, `/referrals/stats/`, `/referrals/network/`, `/referrals/network/{customer_id}/`, `/referrals/wallet-adjustments/`, `/rewards/`, and `/referral-settings/`
 - Authenticated customer services under `/api/v1/account/`: addresses, wishlist, questions, requests, support tickets, returns, rewards, reseller applications and payouts
@@ -94,16 +118,70 @@ The Account page links to orders, referral rewards, questions, saved addresses, 
 
 ## Store policy pages
 
-The storefront provides `/terms-and-conditions`, `/privacy-policy`, `/delivery-policy`, `/return-refund-policy`, and `/ugc-policy`. Policy links open a compact, scrollable dialog with a close button; the routes remain directly accessible and refreshable. Policy prose is managed in the existing admin store-information JSON (`terms`, `privacy_policy`, `return_policy`, and `ugc_policy`); authorized Senior Admins and managers explicitly granted the `blogs` module can edit it. Saving publishes immediately. The existing store-information model has no policy-specific approval status or revision history. Delivery charges, PIN codes, minimum order, operating hours, and estimated delivery timeline are read from authorized system settings; the default 6–24 hour estimate is subject to actual operations.
+The storefront provides `/terms-and-conditions`, `/privacy-policy`, `/delivery-policy`, `/return-refund-policy`, and `/ugc-policy`. Policy links open a compact, scrollable dialog with a close button; the routes remain directly accessible and refreshable. Policy prose is managed in the existing admin store-information JSON (`terms`, `privacy_policy`, `return_policy`, and `ugc_policy`); authorized Senior Admins and managers explicitly granted the `blogs` module can edit it. Saving publishes immediately. The existing store-information model has no policy-specific approval status or revision history. Delivery charges, PIN codes, minimum order, operating hours, and estimated delivery timeline are read from authorized system settings; the default 30-minute estimate is subject to actual operations.
 
 The policy pages are marked as drafts until owner/legal review. The owner-supplied Terms, Privacy and Refund text is included in the page drafts, with implementation-dependent privacy and payment statements qualified to match the current site. The proposed broad UGC licence is displayed as inactive pending approval. Before considering the text final, the owner must resolve the 14-day versus 30-day general return period, the start of the 24-hour perishable and 48-hour damaged-item periods, UGC licence scope/duration, dispute jurisdiction and liability wording, privacy/deletion/tracking claims, and COD refund method/timing. No legal approval or compliance claim is implied.
 
 ## Current limits
 
-SQLite is the default for local convenience; MySQL is configured as an option and should be used for deployment. Orders are COD only. Checkout requires a supported PIN and ₹300 merchandise subtotal; it charges ₹30 through a ₹1,000 subtotal inclusive and is free only above ₹1,000. Prices, discounts, delivery availability and stock are recalculated by the server. Referral qualification is cumulative net spending from a user's own delivered orders; referral purchases do not count toward that user's threshold. Referral rewards use immutable wallet ledger entries, idempotent credits, and configurable percentage rules capped at five levels. Commissions are awarded only after delivery and reversed for cancellations, completed returns and full refunds. Managers receive only Senior Admin-assigned API module grants; referral settings and wallet adjustments remain Senior Admin-only. The wallet spending and expiry settings are stored for future use; checkout redemption and expiry enforcement are not implemented. Ineligible reward attempts are not retained as durable records. Saved addresses, customer questions/requests/support, wishlist, returns, blogs, store information, coupons and reseller applications/commission/payout records are implemented. Payouts are review-and-record only; there is no payment transfer integration. Returns are requested for delivered orders and require administrator handling; customer refund transfers are not integrated. Blog content is stored and rendered as plain text; rich-text HTML is intentionally not rendered. Demo products, stock and featured/bestseller labels are sample data, not real business metrics.
+SQLite is the default for local convenience; MySQL is configured as an option and should be used for deployment. Orders are COD only. Checkout requires a supported PIN and ₹300 merchandise subtotal; it charges ₹30 through a ₹1,000 subtotal inclusive and is free only above ₹1,000. Prices, discounts, delivery availability and stock are recalculated by the server. Referral qualification is cumulative net spending from a user's own delivered orders; referral purchases do not count toward that user's threshold. Referral rewards use immutable wallet ledger entries, idempotent credits, and configurable percentage rules capped at five levels. Commissions are awarded only after delivery and reversed for cancellations, completed returns and full refunds. Managers receive only Senior Admin-assigned API module grants; referral settings and wallet adjustments remain Senior Admin-only. Wallet checkout is available when enabled by an administrator. Expiry is not implemented; credits do not expire. Ineligible reward attempts are not retained as durable records. Saved addresses, customer questions/requests/support, wishlist, returns, blogs, store information, coupons and reseller applications/commission/payout records are implemented. Payouts are review-and-record only; there is no payment transfer integration. Returns are requested for delivered orders and require administrator handling; customer refund transfers are not integrated. Blog content is stored and rendered as plain text; rich-text HTML is intentionally not rendered. Demo products, stock and featured/bestseller labels are sample data, not real business metrics.
 
 ## Catalogue visibility and referral commission basis
 
 Customer catalogue APIs expose only active products with positive stock in active categories; checkout rechecks those flags and locks product rows while validating and decrementing stock. Administrators can still manage inactive and out-of-stock inventory. Product cards, details, cart, and checkout show the selling price and, when available, the MRP and savings; cart and checkout refresh product status and prices before proceeding. Referral rates can apply across all categories or only to selected categories, with a configurable maximum depth of one to five levels. Category reward eligibility can be explicitly enabled or disabled, or inherited from the global referral setting; category-specific rates override global rates only when the explicit override option is enabled. Commissions remain percentages of net merchandise value (subtotal less order discount). When category rates differ, the order-level discount is allocated proportionally to item line totals in cents, with rounding remainder assigned deterministically to the final line item. Confirm this proportional discount allocation as the business policy before relying on category-specific commissions for accounting.
 
 This foundation has not undergone a dedicated security review and should not be described as production-secure without one.
+
+
+## Catalogue, wallet and reporting update
+
+The catalogue supports category filters, bounded pagination, referral-eligible collections and fast movers (delivered units in the last 30 days). Categories without available inventory remain hidden. Header links use actual categories. Search requests are debounced and obsolete requests cancelled. Admin routes load in separate chunks; expired access tokens refresh through one shared request.
+
+Wallet payment is opt-in at checkout and must be enabled in Admin → Referrals. It is a payment, not a merchandise discount: minimum order, delivery and commission bases remain unchanged. The server applies up to the available balance after coupon/delivery calculation. The order stores `total`, `wallet_amount` and the remaining `amount_due`; only the remainder enters COD payment records. Fully wallet-funded orders are paid. A client-generated checkout UUID makes retries idempotent and rejects reuse with changed contents. The user row is locked while spending/adjusting balances. SQLite is suitable for local development; concurrent production spending requires MySQL row locking.
+
+Cancellation and completed returns restore the wallet-funded amount once. Recorded partial refunds restore the wallet-funded proportion cumulatively, rounded to cents. A completed return plus a later refund never restores more than the original wallet debit. Cash refunds remain manual and must exclude the wallet share. Refund records become immutable once recorded. Reversing an earned reward after it was spent can create a negative ledger balance; no further redemption is allowed until credits cover that balance.
+
+Category rates remain individually configurable, with a bulk action to copy the global level percentages to selected categories. This is a one-time copy, not a persistent named plan. Category overrides and enabled levels determine the rates displayed to customers. Order items retain their category at checkout; rates and eligibility are evaluated at delivery, and credited rewards keep their audit snapshot. The migration backfills existing items with their currently known category; historic category changes cannot be reconstructed. The customer network is limited to the signed-in customer's downline and configured depth, with paginated names, levels and earned commissions, without exposing phone numbers or emails.
+
+The dashboard separates new registrations, delivered-order customers, delivered sales, collected payments, referral credits/reversals, wallet spending/restoration and current outstanding wallet balances. Registration counts are not anonymous website visitors. Wallet CSV exports follow financial-report permissions and date filters. Delivered-sales/customer metrics are grouped by order creation date; collected cash uses the payment update date; wallet flows use ledger timestamps. Outstanding wallet balance is all-time.
+
+### Local commands after installation
+
+Run backend commands from `backend`:
+
+```powershell
+.\.venv\Scripts\python.exe manage.py migrate
+.\.venv\Scripts\python.exe manage.py test --settings=config.test_settings
+.\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
+```
+
+Run frontend commands from `frontend`:
+
+```powershell
+node node_modules/vite/bin/vite.js
+node node_modules/vitest/vitest.mjs run
+node node_modules/vite/bin/vite.js build
+```
+
+Python 3.13 was used with `requirements-lock.txt`; frontend dependencies are pinned by `pnpm-lock.yaml` (pnpm 11.25.0). The local `.env`, SQLite database, preview fixtures and virtual environment are ignored by Git. No production records are seeded.
+
+### Deployment
+
+Install the pinned dependencies, back up the production database and apply Django migrations before routing traffic to the new code. In Vercel, use the frontend pnpm lockfile and enable the Corepack package-manager version setting if required by the build environment. Confirm the persistent MySQL connection, product/category activation and positive stock. Enable wallet spending in referral settings when ready. Test a small authorised order, cancellation and refund against the deployment. No automatic database migrations or cash transfers are performed by this patch. Existing policy drafts and contact inconsistencies still require the owner's approved wording.
+
+
+## Quick commerce storefront verification
+
+Validated locally on 25 October 2026 with Node 24 and Python 3.14:
+
+- Production frontend build and all 32 frontend tests pass, including an API HTML-response regression test.
+- All 89 Django tests pass using isolated SQLite test settings.
+- Browser checks cover live category filtering, ascending price sorting, empty search results, delivery PIN selection, add-to-cart, stock-limited quantity changes, minimum order blocking, fee calculation, cart-to-sign-in-to-checkout navigation, and a 390px mobile layout.
+- Browser preview uses disposable local sample inventory. No production data was seeded or ordered.
+
+The supplied production URL currently returns the frontend HTML for `/api/v1/categories/` instead of JSON. The client now displays a recoverable availability error in this situation. The root Vercel configuration now explicitly builds both services and routes API and Django static/admin requests to the backend. The frontend-only deployment configuration has been removed. See [DEPLOYMENT.md](DEPLOYMENT.md) for repository-root project settings, environment requirements, and the read-only deployment smoke check. Live deployment verification requires access to the Vercel account owning the existing URL.
+
+
+## Typography and photography update
+
+The customer storefront uses locally hosted Lato with the included Open Font License, a larger text scale estimated from the supplied Blinkit screenshot, and original photorealistic hero/department artwork. Desktop sizes are 44px hero heading, 26–28px hero copy, 28px promotion headings and 14px category captions. Product labels and mobile text remain readable at narrower widths. The reference site's reported Okra family is not bundled; this is a close available font substitute rather than an exact font match. See DESIGN.md for capture evidence and sizing notes, and frontend/public/images/storefront/provenance.json for generation briefs. Inventory product photographs are unchanged.

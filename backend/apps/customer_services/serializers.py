@@ -41,7 +41,7 @@ class ProductSummarySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Product
-        fields = ["id", "name", "slug", "price", "mrp", "stock", "image_url", "in_stock"]
+        fields = ["id", "name", "slug", "price", "mrp", "mrp_is_sample", "stock", "image_url", "in_stock"]
 
     def get_in_stock(self, obj):
         return obj.is_active and obj.stock > 0
@@ -303,9 +303,9 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
         return attrs
 
     def validate_delivery_timeline(self, value):
-        match = re.fullmatch(r"(\d+)[–-](\d+)\s+hours", value.strip())
-        if not match or int(match.group(1)) < 1 or int(match.group(2)) < int(match.group(1)):
-            raise serializers.ValidationError("Use a valid delivery window such as 6–24 hours.")
+        match = re.fullmatch(r"(\d+)(?:[–-](\d+))?\s+(?:minutes|hours)", value.strip())
+        if not match or int(match.group(1)) < 1 or (match.group(2) is not None and int(match.group(2)) < int(match.group(1))):
+            raise serializers.ValidationError("Use a valid delivery window such as 30 minutes or 6–24 hours.")
         return value.strip()
 
     def validate_delivery_pin_codes(self, value):
@@ -355,6 +355,15 @@ class DeliveryAssignmentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("This delivery person is currently unavailable.")
         return personnel
 
+    def validate(self, attrs):
+        if self.instance and self.instance.order.status == "cancelled":
+            raise serializers.ValidationError("Restore the cancelled order before changing its delivery.")
+        if attrs.get("status") == "delivered" and self.instance and self.instance.order.status != "out_for_delivery":
+            raise serializers.ValidationError("The order must be out for delivery before it can be marked delivered.")
+        if attrs.get("status") == "dispatched" and self.instance and self.instance.order.status not in {"picked_up", "out_for_delivery"}:
+            raise serializers.ValidationError("Mark the order picked up before dispatching it.")
+        return attrs
+
     def validate_status(self, value):
         if not self.instance:
             return value
@@ -381,16 +390,30 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
 
 
 class RefundSerializer(serializers.ModelSerializer):
+    wallet_refund_amount = serializers.SerializerMethodField()
+    cash_refund_amount = serializers.SerializerMethodField()
+
+    def get_wallet_refund_amount(self, obj):
+        from decimal import ROUND_HALF_UP
+        if not obj.order.wallet_amount or not obj.order.total:
+            return "0.00"
+        return str((obj.amount * obj.order.wallet_amount / obj.order.total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    def get_cash_refund_amount(self, obj):
+        return str(obj.amount - Decimal(self.get_wallet_refund_amount(obj)))
+
     order_number = serializers.CharField(source="order.order_number", read_only=True)
     customer_email = serializers.EmailField(source="order.customer.email", read_only=True)
 
     class Meta:
         model = Refund
-        fields = ["id", "order", "order_number", "customer_email", "amount", "reason", "status", "transaction_reference", "created_at", "updated_at"]
+        fields = ["id", "order", "order_number", "customer_email", "amount", "wallet_refund_amount", "cash_refund_amount", "reason", "status", "transaction_reference", "created_at", "updated_at"]
         read_only_fields = ["id", "order_number", "customer_email", "created_by", "updated_by", "created_at", "updated_at"]
 
     def validate(self, attrs):
         from django.db.models import Sum
+        if self.instance and "order" in attrs and attrs["order"].pk != self.instance.order_id:
+            raise serializers.ValidationError({"order": "A refund cannot be reassigned to another order."})
         status_value = attrs.get("status", Refund.Status.REQUESTED)
         if not self.instance and status_value != Refund.Status.REQUESTED:
             raise serializers.ValidationError({"status": "New refunds must begin in requested status."})

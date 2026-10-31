@@ -225,6 +225,8 @@ export default function AdminReferrals() {
       <div className="section-heading"><div><span className="eyebrow">PROGRAMME RULES</span><h2>Reward configuration</h2></div><label className="check-field"><input type="checkbox" checked={settings.active} onChange={(event) => setSetting('active', event.target.checked)} /> Programme enabled</label></div>
       <div className="service-form-grid">
         <label className="field"><span>Maximum Referral Levels</span><select value={settings.max_depth} onChange={(event) => setDepth(Number(event.target.value))}>{[1, 2, 3, 4, 5].map((depth) => <option value={depth} key={depth}>{depth} level{depth === 1 ? '' : 's'}</option>)}</select></label>
+        <label className="field"><span>Qualification period</span><select value={settings.qualification_period} onChange={(event) => setSetting('qualification_period', event.target.value)}><option value="calendar_month">Calendar month (resets on the 1st)</option><option value="rolling_days">Rolling number of days</option></select></label>
+        {settings.qualification_period === 'rolling_days' && <label className="field"><span>Qualification days</span><input type="number" min="1" max="3650" step="1" required value={settings.qualification_period_days} onChange={(event) => setSetting('qualification_period_days', event.target.value)} /></label>}
         <label className="field"><span>Required own delivered purchases (₹)</span><input type="number" min="0" step="0.01" required value={settings.qualification_threshold} onChange={(event) => setSetting('qualification_threshold', event.target.value)} /></label>
         <label className="field"><span>Maximum reward per recipient (₹, optional)</span><input type="number" min="0" step="0.01" value={settings.max_reward_per_referral || ''} onChange={(event) => setSetting('max_reward_per_referral', event.target.value || null)} /></label>
         <label className="field"><span>New referred-customer bonus (₹)</span><input type="number" min="0" step="0.01" value={settings.customer_reward} onChange={(event) => setSetting('customer_reward', event.target.value)} /></label>
@@ -232,11 +234,11 @@ export default function AdminReferrals() {
         <label className="check-field"><input type="checkbox" checked={settings.reward_referrer} onChange={(event) => setSetting('reward_referrer', event.target.checked)} /> Reward direct referrer</label>
         <label className="check-field"><input type="checkbox" checked={settings.reward_ancestors} onChange={(event) => setSetting('reward_ancestors', event.target.checked)} /> Reward higher-level ancestors</label>
         <label className="check-field"><input type="checkbox" checked={settings.reward_referred_customer} onChange={(event) => setSetting('reward_referred_customer', event.target.checked)} /> Reward referred customer</label>
-        <label className="check-field"><input type="checkbox" checked={settings.wallet_spending_enabled} disabled readOnly /> Wallet spending at checkout (not implemented)</label>
+        <label className="check-field"><input type="checkbox" checked={settings.wallet_spending_enabled} onChange={(event) => setSetting('wallet_spending_enabled', event.target.checked)} /> Allow customers to pay with their wallet</label>
         <label className="field"><span>Wallet credit expiry (not implemented)</span><input type="number" min="1" value={settings.wallet_expiry_days || ''} disabled readOnly /></label>
       </div>
-      <p className="form-hint">Wallet redemption during checkout and automatic credit expiry are not active. These stored settings do not affect orders.</p>
-      <p className="form-hint">Qualification is cumulative across your own delivered purchases, less recorded refunds and completed returns. Referral purchases do not count toward your own qualification. A referral commission is considered only after the referred order is delivered.</p>
+      <p className="form-hint">Wallet payments apply at checkout when enabled. Credits do not currently expire.</p>
+      <p className="form-hint">Qualification counts your own orders placed within the selected period once delivered, less recorded refunds and completed returns. Calendar months use India time. Eligibility is recalculated for each commission; older purchases do not permanently qualify a customer. Existing credited commissions are not removed when a period resets. Referral purchases do not count toward your own qualification. A referral commission is considered only after the referred order is delivered.</p>
       <p className="form-hint">Delivered orders are the only eligible order status. COD orders are not credited when placed.</p>
       <div className="service-form-grid referral-scope-controls">
         <label className="field"><span>Commission category scope</span><select value={settings.category_scope || 'all'} onChange={(event) => setSetting('category_scope', event.target.value)}><option value="all">All Categories</option><option value="specific">Specific Categories</option></select></label>
@@ -250,8 +252,8 @@ export default function AdminReferrals() {
         <label className="check-field"><input type="checkbox" checked={rule.active} onChange={(event) => setRule(rule.level, 'active', event.target.checked)} /> Active</label>
         <label className="field"><span>Percentage of eligible item amount</span><input type="number" min="0" max="100" step="0.01" value={rule.amount} onChange={(event) => { setRule(rule.level, 'reward_type', 'percentage'); setRule(rule.level, 'amount', event.target.value) }} /></label>
       </article>)}</div>
-      <h3>Specific category rates</h3>
-      <p className="form-hint">Category rates are saved separately per referral level. Existing orders and ledger snapshots are not recalculated when rules change.</p>
+      <h3>Specific category rates</h3><p>Select categories below to configure them together, or edit each category individually.</p><button type="button" className="button secondary" onClick={() => setSettings((current) => ({ ...current, level_rules: current.level_rules.map((rule) => { if (rule.category == null) return rule; const source = current.level_rules.find((item) => item.category == null && item.level === rule.level); return source ? { ...rule, amount: source.amount, active: source.active, reward_type: 'percentage' } : rule }) }))}>Apply All Categories rates to selected categories</button>
+      <p className="form-hint">Category rates are saved separately per referral level. Rates are applied at delivery. Credited rewards retain their original audit snapshot.</p>
       <div className="referral-category-rates">
         <h4>Category reward eligibility</h4>
         <p className="form-hint">Each category can inherit the global setting or explicitly enable or disable referral rewards. Disabled categories are excluded from commissions at every level.</p>
@@ -273,7 +275,7 @@ export default function AdminReferrals() {
         return <label className="check-field" key={category.id}><input type="checkbox" checked={selected} onChange={(event) => toggleReferralCategory(category.id, event.target.checked)} /> {category.name}{category.is_active ? '' : ' (inactive)'}</label>
       })}</div>
       {categories.filter((category) => settings.level_rules.some((rule) => String(rule.category ?? '') === String(category.id))).map((category) => <section className="referral-category-rates" key={category.id}>
-        <h4>{category.name}</h4>
+        <h4>{category.name}</h4><p>Total enabled level commission: {settings.level_rules.filter((rule) => String(rule.category) === String(category.id) && rule.active && rule.level <= settings.max_depth).reduce((total, rule) => total + Number(rule.amount || 0), 0).toFixed(2)}%</p>
         <div className="referral-rule-grid">{settings.level_rules.filter((rule) => String(rule.category ?? '') === String(category.id) && rule.level <= settings.max_depth).map((rule) => <article className="referral-rule-card" key={`${category.id}-${rule.level}`}>
           <strong>Level {rule.level}</strong>
           <label className="check-field"><input type="checkbox" checked={rule.active} onChange={(event) => setRule(rule.level, 'active', event.target.checked, category.id)} /> Active</label>

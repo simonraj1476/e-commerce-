@@ -158,11 +158,54 @@ class CatalogVisibilityTests(TestCase):
                 format="multipart",
             )
             self.assertEqual(response.status_code, 200)
-            self.assertIn("/media/products/tomato", response.data["image_url"])
+            self.assertIn(f"/products/{self.product.pk}/image/", response.data["image_url"])
             self.product.refresh_from_db()
-            self.assertTrue(self.product.image.name.startswith("products/tomato"))
+            self.assertTrue(self.product.image_data)
+            self.assertFalse(self.product.image)
             public_image_url = self.client.get(f"/api/v1/products/{self.product.pk}/").data["image_url"]
-            self.assertTrue(public_image_url.endswith(self.product.image.url))
+            self.assertEqual(public_image_url, response.data["image_url"])
+            served = self.client.get(f"/api/v1/products/{self.product.pk}/image/")
+            self.assertEqual(served.content, bytes(self.product.image_data))
+            self.assertEqual(served["Content-Type"], "image/png")
+            self.assertEqual(self.client.get(f"/api/v1/products/{self.product.pk}/image/", HTTP_IF_NONE_MATCH=served["ETag"]).status_code, 304)
+            self.client.patch(f"/api/v1/admin/products/{self.product.pk}/", {"remove_image": True}, format="json")
+            self.assertEqual(self.client.get(f"/api/v1/products/{self.product.pk}/image/").status_code, 404)
+
+    def test_offers_and_sales_badges_are_validated(self):
+        self.client.force_authenticate(self.create_admin())
+        url = f"/api/v1/admin/products/{self.product.pk}/"
+        for badge in ("popular", "best_seller", "special_offer"):
+            self.assertEqual(self.client.patch(url, {"badge": badge}, format="json").status_code, 400)
+        response = self.client.patch(url, {"regular_price": "350.00", "price": "332.50", "badge": "special_offer", "pack_size": "1 kg"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["display_badge"], "Special Offer")
+        self.assertIsNone(response.data["mrp"])
+        self.assertEqual(self.client.patch(url, {"price": "400"}, format="json").status_code, 400)
+        self.assertEqual(self.client.patch(url, {"price": "400", "regular_price": None, "badge": ""}, format="json").status_code, 200)
+
+    def test_populated_category_cannot_be_removed(self):
+        self.client.force_authenticate(self.create_admin())
+        self.assertEqual(self.client.delete(f"/api/v1/admin/categories/{self.category.pk}/").status_code, 400)
+
+    def test_sales_badges_expire_when_delivered_sales_age_out(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from apps.orders.models import Order, OrderItem
+        from .badges import sales_badge_supported
+        user = self.create_admin()
+        order = Order.objects.create(customer=user, status="pending", customer_name="Test", phone="1234567890", address="Test", subtotal=3500, total=3500)
+        OrderItem.objects.create(order=order, product=self.product, product_name=self.product.name, sku=self.product.sku, unit_price=350, quantity=10, line_total=3500)
+        self.assertFalse(sales_badge_supported(self.product, "popular"))
+        order.status="delivered"
+        order.save()
+        self.assertTrue(sales_badge_supported(self.product, "popular"))
+        self.assertTrue(sales_badge_supported(self.product, "best_seller"))
+        Order.objects.filter(pk=order.pk).update(created_at=timezone.now()-timedelta(days=31))
+        self.assertFalse(sales_badge_supported(self.product, "best_seller"))
+        self.client.force_authenticate(user)
+        self.client.delete(f"/api/v1/admin/products/{self.product.pk}/")
+        self.product.refresh_from_db()
+        self.assertFalse(self.product.is_active)
 
     def test_product_image_upload_rejects_invalid_type_and_oversized_files(self):
         self.client.force_authenticate(self.create_admin())
@@ -206,3 +249,92 @@ class CatalogVisibilityTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.category.refresh_from_db()
         self.assertIsNone(self.category.referral_rewards_enabled)
+
+
+class WholesalePriceTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = User.objects.create_user(
+            email="wholesale-admin@example.test", password="Test-password-123!",
+            phone="9876500091", role=User.Role.ADMIN, is_staff=True,
+        )
+        self.client.force_authenticate(self.admin)
+        self.category = Category.objects.create(name="Wholesale goods", slug="wholesale-goods")
+
+    def test_create_update_reload_and_clear_wholesale_price(self):
+        response = self.client.post("/api/v1/admin/products/", {
+            "name": "Rice", "slug": "rice", "sku": "RICE-WHOLESALE",
+            "category": self.category.pk, "price": "100.00",
+            "wholesale_price": "80.25", "stock": 10,
+        }, format="multipart")
+        self.assertEqual(response.status_code, 201, response.data)
+        product = Product.objects.get(pk=response.data["id"])
+        self.assertEqual(product.wholesale_price, Decimal("80.25"))
+        url = f"/api/v1/admin/products/{product.pk}/"
+        self.assertEqual(self.client.get(url).data["wholesale_price"], "80.25")
+        for value, expected in [("75.50", Decimal("75.50")), ("0", Decimal("0")), ("", None)]:
+            response = self.client.patch(url, {"wholesale_price": value}, format="multipart")
+            self.assertEqual(response.status_code, 200, response.data)
+            product.refresh_from_db()
+            self.assertEqual(product.wholesale_price, expected)
+            self.assertEqual(product.price, Decimal("100.00"))
+
+    def test_optional_price_and_invalid_values(self):
+        product = Product.objects.create(category=self.category, name="Rice", slug="rice", sku="RICE", price="100.00", stock=10)
+        self.assertIsNone(product.wholesale_price)
+        url = f"/api/v1/admin/products/{product.pk}/"
+        for value in ["-1.00", "1.234", "invalid"]:
+            response = self.client.patch(url, {"wholesale_price": value}, format="multipart")
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("wholesale_price", response.data)
+        self.client.force_authenticate(user=None)
+        self.assertNotIn("wholesale_price", self.client.get(f"/api/v1/products/{product.pk}/").data)
+        self.assertIn(self.client.patch(url, {"wholesale_price": "1.00"}, format="json").status_code, [401, 403])
+
+
+class DashboardCustomRangeTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        admin = User.objects.create_user(email="range-admin@example.test", password="test", phone="9876500080", role=User.Role.ADMIN, is_staff=True)
+        self.client.force_authenticate(admin)
+
+    def test_custom_range_includes_both_dates(self):
+        from datetime import datetime
+        from django.utils import timezone
+        for index, timestamp in enumerate([(2026, 10, 1, 0, 0), (2026, 10, 2, 23, 59), (2026, 10, 3, 0, 0)]):
+            customer = User.objects.create_user(email=f"range-{index}@example.test", phone=f"987650008{index + 1}", password="test")
+            User.objects.filter(pk=customer.pk).update(date_joined=timezone.make_aware(datetime(*timestamp)))
+        response = self.client.get("/api/v1/admin/dashboard/", {"period": "custom", "start": "2026-10-01", "end": "2026-10-02"})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["new_customers"], 2)
+        response = self.client.get("/api/v1/admin/dashboard/", {"period": "custom", "start": "2026-10-02", "end": "2026-10-02"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["new_customers"], 1)
+
+    def test_missing_and_reversed_dates_are_rejected(self):
+        for dates in [{}, {"start": "2026-10-01"}, {"start": "2026-10-03", "end": "2026-10-01"}]:
+            response = self.client.get("/api/v1/admin/dashboard/", {"period": "custom", **dates})
+            self.assertEqual(response.status_code, 400)
+
+class SamplePriceTests(TestCase):
+    def test_sample_mrp_is_editable_but_does_not_support_an_offer(self):
+        from .serializers import AdminProductSerializer, ProductSerializer
+        category = Category.objects.create(name='Sample', slug='sample')
+        product = Product.objects.create(name='Sample item', sku='SAMPLE', slug='sample-item', category=category, price=65, mrp=80, mrp_is_sample=True, badge='special_offer')
+        self.assertEqual(ProductSerializer(product).data['display_badge'], '')
+        serializer = AdminProductSerializer(product, data={'badge':'special_offer'}, partial=True)
+        self.assertFalse(serializer.is_valid())
+        serializer = AdminProductSerializer(product, data={'mrp_is_sample':False}, partial=True)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+        self.assertEqual(ProductSerializer(product).data['display_badge'], 'Special Offer')
+
+    def test_pagination_exposes_actual_page_count(self):
+        from rest_framework.test import APIClient
+        category = Category.objects.create(name='Pages', slug='pages')
+        for i in range(13):
+            Product.objects.create(name=f'Item {i}', sku=f'P{i}', slug=f'p{i}', category=category, price=10, stock=1)
+        data = APIClient().get('/api/v1/products/?page_size=5&page=3').data
+        self.assertEqual(data['total_pages'], 3)
+        self.assertEqual(data['page_size'], 5)
+        self.assertEqual(len(data['results']), 3)

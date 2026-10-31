@@ -1,43 +1,58 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import api from '../services/api'
+import { clearAuthTokens, getAuthToken, isNativeAuthStorage, setAuthTokens } from '../services/authStorage'
 
 const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
+    if (isNativeAuthStorage) return null
     try { return JSON.parse(localStorage.getItem('sm_user')) } catch { return null }
   })
   const [ready, setReady] = useState(false)
 
   useEffect(() => {
-    const access = localStorage.getItem('sm_access')
-    if (!access) { setReady(true); return }
-    api.get('/auth/me/').then(({ data }) => {
-      setUser(data)
-      localStorage.setItem('sm_user', JSON.stringify(data))
-    }).catch(() => {
-      localStorage.removeItem('sm_access')
-      localStorage.removeItem('sm_refresh')
-      localStorage.removeItem('sm_user')
-      setUser(null)
-    }).finally(() => setReady(true))
+    let active = true
+    const restoreSession = async () => {
+      try {
+        if (!await getAuthToken('sm_access')) return
+        const { data } = await api.get('/auth/me/')
+        if (!active) return
+        setUser(data)
+        if (!isNativeAuthStorage) {
+          try { localStorage.setItem('sm_user', JSON.stringify(data)) } catch { /* Cached profile data is optional. */ }
+        }
+      } catch (error) {
+        if (active && error.response?.status === 401) {
+          await clearAuthTokens()
+          try { localStorage.removeItem('sm_user') } catch { /* Cached profile data is optional. */ }
+          setUser(null)
+        }
+      } finally {
+        if (active) setReady(true)
+      }
+    }
+    void restoreSession()
+    return () => { active = false }
   }, [])
 
-  const acceptSession = (payload) => {
-    localStorage.setItem('sm_access', payload.access)
-    localStorage.setItem('sm_refresh', payload.refresh)
-    localStorage.setItem('sm_user', JSON.stringify(payload.user))
+  const acceptSession = async (payload) => {
+    await setAuthTokens(payload.access, payload.refresh)
+    if (!isNativeAuthStorage) {
+      try { localStorage.setItem('sm_user', JSON.stringify(payload.user)) } catch { /* Cached profile data is optional. */ }
+    }
     setUser(payload.user)
   }
 
   const logout = async () => {
-    const refresh = localStorage.getItem('sm_refresh')
+    const refresh = await getAuthToken('sm_refresh')
     try { if (refresh) await api.post('/auth/logout/', { refresh }) }
     finally {
-      localStorage.removeItem('sm_access')
-      localStorage.removeItem('sm_refresh')
-      localStorage.removeItem('sm_user')
-      setUser(null)
+      try { await clearAuthTokens() }
+      finally {
+        try { localStorage.removeItem('sm_user') } catch { /* Cached profile data is optional. */ }
+        setUser(null)
+      }
     }
   }
 

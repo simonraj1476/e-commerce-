@@ -151,10 +151,13 @@ class AdminReturnRequestViewSet(AdminCustomerViewSet):
     queryset = ReturnRequest.objects.select_related("customer", "order")
     serializer_class = AdminReturnRequestSerializer
 
+    @transaction.atomic
     def perform_update(self, serializer):
         previous_status = serializer.instance.status
         return_request = serializer.save()
         if previous_status != ReturnRequest.Status.COMPLETED and return_request.status == ReturnRequest.Status.COMPLETED:
+            from apps.referrals.wallet import restore_order_wallet
+            restore_order_wallet(return_request.order, full=True)
             from apps.referrals.models import ReferralProgram
             from apps.referrals.services import reverse_referral_rewards_for_order
             program = ReferralProgram.objects.filter(pk=1).first()
@@ -470,19 +473,29 @@ class AdminDeliveryAssignmentViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_update(self, serializer):
+        # Lock in the same order as cancellation/restore, and validate fresh state.
+        order = Order.objects.select_for_update().get(pk=serializer.instance.order_id)
         assignment = DeliveryAssignment.objects.select_for_update().get(pk=serializer.instance.pk)
+        assignment.order = order
+        serializer.instance = assignment
+        serializer.validate(serializer.validated_data)
+        if "status" in serializer.validated_data:
+            serializer.validate_status(serializer.validated_data["status"])
         previous_status = assignment.status
         assignment = serializer.save()
         now = timezone.now()
         if assignment.status == DeliveryAssignment.Status.DISPATCHED and not assignment.dispatched_at:
             assignment.dispatched_at = now
+            if order.status == Order.Status.PICKED_UP:
+                from apps.orders.services import change_order_status
+                change_order_status(order=order, new_status=Order.Status.OUT_FOR_DELIVERY, actor=self.request.user)
         elif assignment.status == DeliveryAssignment.Status.FAILED:
             assignment.failed_at = now
         elif assignment.status == DeliveryAssignment.Status.DELIVERED:
             assignment.delivered_at = now
             if assignment.order.status == Order.Status.OUT_FOR_DELIVERY:
                 from apps.orders.services import change_order_status
-                change_order_status(order=assignment.order, new_status=Order.Status.DELIVERED)
+                change_order_status(order=assignment.order, new_status=Order.Status.DELIVERED, actor=self.request.user)
         assignment.save()
         audit_admin_change(self.request, assignment, "update", {"before_status": previous_status, "after_status": assignment.status})
 
@@ -508,6 +521,8 @@ class AdminPaymentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
         if payment.cod_collected and not collected:
             raise ValidationError({"cod_collected": "A completed COD collection cannot be reversed here."})
         before = payment.cod_collected
+        if before:
+            return Response(self.get_serializer(payment).data)
         payment.cod_collected = collected
         if collected:
             payment.status = PaymentTransaction.Status.SUCCESSFUL
@@ -536,6 +551,9 @@ class AdminRefundViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def partial_update(self, request, *args, **kwargs):
         refund = Refund.objects.select_for_update().get(pk=self.get_object().pk)
+        refund.order = Order.objects.select_for_update().get(pk=refund.order_id)
+        if refund.status in {Refund.Status.RECORDED, Refund.Status.PROCESSED}:
+            raise ValidationError({"detail": "Recorded refunds are immutable."})
         status_value = request.data.get("status")
         transitions = {
             "requested": {"approved", "rejected"},
@@ -554,6 +572,8 @@ class AdminRefundViewSet(viewsets.ModelViewSet):
             raise ValidationError({"status": "Manual refund recording is only available for Cash on Delivery orders."})
         audit_admin_change(request, refund, "update", {"before_status": old_status, "after_status": refund.status, "reference": refund.transaction_reference})
         if refund.status == Refund.Status.RECORDED:
+            from apps.referrals.wallet import restore_order_wallet
+            restore_order_wallet(refund.order)
             recorded_total = refund.order.refunds.filter(status=Refund.Status.RECORDED).aggregate(amount=Sum("amount"))["amount"] or Decimal("0")
             if recorded_total >= refund.order.total and refund.order.payment_status == Order.PaymentStatus.PAID:
                 refund.order.payment_status = Order.PaymentStatus.REFUNDED
@@ -564,6 +584,55 @@ class AdminRefundViewSet(viewsets.ModelViewSet):
                 from apps.referrals.services import reverse_referral_rewards_for_order
                 reverse_referral_rewards_for_order(refund.order, reason="full refund recorded")
         return Response(self.get_serializer(refund).data)
+
+
+class AdminInventoryStockView(APIView):
+    permission_classes = [IsStoreAdmin]
+
+    def get(self, request):
+        from apps.catalog.models import Category
+        from django.db.models import Count
+        category = request.query_params.get("category")
+        if category is None:
+            categories = list(Category.objects.annotate(product_count=Count("products")).values("id", "name", "is_active", "product_count"))
+            return Response({"count": len(categories), "results": categories})
+        if not category.isdigit() or not Category.objects.filter(pk=category).exists():
+            raise ValidationError({"category": "Choose an existing category."})
+        products = list(Product.objects.filter(category_id=category).values("id", "name", "sku", "stock"))
+        return Response({"count": len(products), "results": products})
+
+    def post(self, request):
+        changes = request.data.get("changes")
+        if not isinstance(changes, list) or not changes:
+            raise ValidationError({"changes": "Provide at least one stock change."})
+        ids = []
+        for item in changes:
+            if not isinstance(item, dict) or any(type(item.get(key)) is not int for key in ("id", "stock", "expected_stock")):
+                raise ValidationError({"changes": "Product IDs and quantities must be integers."})
+            if not 0 <= item["stock"] <= 2147483647 or item["expected_stock"] < 0:
+                raise ValidationError({"changes": "Stock must be a non-negative whole number up to 2147483647."})
+            ids.append(item["id"])
+        if len(set(ids)) != len(ids):
+            raise ValidationError({"changes": "Each product may appear only once."})
+        with transaction.atomic():
+            products = {p.pk: p for p in Product.objects.select_for_update().filter(pk__in=ids).order_by("pk")}
+            if len(products) != len(ids):
+                raise ValidationError({"changes": "One or more products no longer exist."})
+            conflicts = [{"id": p.pk, "stock": p.stock} for item in changes if (p := products[item["id"]]).stock != item["expected_stock"]]
+            if conflicts:
+                return Response({"detail": "Stock changed since you opened this category. Current quantities have been refreshed; review your revised quantities and try again.", "conflicts": conflicts}, status=409)
+            updated = []
+            for item in changes:
+                product = products[item["id"]]
+                delta = item["stock"] - product.stock
+                if delta:
+                    product.stock = item["stock"]
+                    product.save(update_fields=["stock"])
+                    reason = "Category stock update"
+                    adjustment = InventoryAdjustment.objects.create(product=product, actor=request.user, quantity_delta=delta, reason=reason)
+                    audit_admin_change(request, adjustment, "stock_adjustment", {"product": product.sku, "delta": delta, "reason": reason})
+                updated.append({"id": product.pk, "stock": product.stock})
+        return Response({"updated": updated})
 
 
 class AdminInventoryView(APIView):
@@ -642,7 +711,7 @@ class AdminReportView(APIView):
     permission_classes = [IsStoreAdmin]
 
     def get(self, request, report):
-        if report in {"sales", "payments", "refunds", "reseller_commissions", "payouts"} and request.user.role not in {"admin", "super_admin", "finance_manager"}:
+        if report in {"sales", "payments", "refunds", "referrals", "wallet", "reseller_commissions", "payouts"} and request.user.role not in {"admin", "super_admin", "finance_manager"}:
             return Response({"detail": "Financial report access is restricted."}, status=403)
         start_date = request.query_params.get("start")
         end_date = request.query_params.get("end")
@@ -659,6 +728,10 @@ class AdminReportView(APIView):
             return queryset
 
         orders = by_date(orders)
+        if report == "wallet":
+            from apps.referrals.models import WalletLedger
+            entries = by_date(WalletLedger.objects.select_related("customer", "order"))
+            return _csv_response(report, ["customer", "order", "type", "amount", "level", "created"], entries.values_list("customer__email", "order__order_number", "transaction_type", "amount", "level", "created_at"))
         if report in {"orders", "sales"}:
             return _csv_response(report, ["order_number", "customer_email", "status", "payment_method", "payment_status", "subtotal", "discount_amount", "delivery_fee", "total", "created_at"], orders.values_list("order_number", "customer__email", "status", "payment_method", "payment_status", "subtotal", "discount_amount", "delivery_fee", "total", "created_at"))
         if report == "products":

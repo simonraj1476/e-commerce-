@@ -1,0 +1,8 @@
+{
+  "appId": "com.pandiyanstore.app",
+  "appName": "Pandiyan Store",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

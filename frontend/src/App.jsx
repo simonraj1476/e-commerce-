@@ -1,8 +1,11 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import Categories from './pages/Categories'
+import DemoBasket from './pages/DemoBasket'
+import Wallet from './pages/Wallet'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { lazy, Suspense } from 'react'
 import { useAuth } from './context/AuthContext'
 import StoreLayout from './layouts/StoreLayout'
-import AdminLayout from './layouts/AdminLayout'
+const AdminLayout = lazy(() => import('./layouts/AdminLayout'))
 import Home from './pages/Home'
 import Products from './pages/Products'
 import ProductDetail from './pages/ProductDetail'
@@ -12,15 +15,15 @@ import Orders from './pages/Orders'
 import OrderDetail from './pages/OrderDetail'
 import Referral from './pages/Referral'
 import Account from './pages/Account'
-import Admin from './pages/Admin'
-import AdminOrders from './pages/AdminOrders'
-import AdminProducts from './pages/AdminProducts'
-import AdminReferrals from './pages/AdminReferrals'
-import AdminReferralNetwork from './pages/AdminReferralNetwork'
-import AdminCustomers from './pages/AdminCustomers'
-import AdminStaff from './pages/AdminStaff'
-import AccountServices from './pages/AccountServices'
-import AdminServices from './pages/AdminServices'
+const Admin = lazy(() => import('./pages/Admin'))
+const AdminOrders = lazy(() => import('./pages/AdminOrders'))
+const AdminProducts = lazy(() => import('./pages/AdminProducts'))
+const AdminReferrals = lazy(() => import('./pages/AdminReferrals'))
+const AdminReferralNetwork = lazy(() => import('./pages/AdminReferralNetwork'))
+const AdminCustomers = lazy(() => import('./pages/AdminCustomers'))
+const AdminStaff = lazy(() => import('./pages/AdminStaff'))
+const AccountServices = lazy(() => import('./pages/AccountServices'))
+const AdminServices = lazy(() => import('./pages/AdminServices'))
 import { Login, Register } from './pages/AuthPages'
 import { canAccessAdminModule, hasAdminAccess } from './utils/adminAccess'
 
@@ -28,8 +31,9 @@ const PolicyPage = lazy(() => import('./pages/PolicyPage'))
 
 function Guard({ admin = false, adminModule, adminRoles, children }) {
   const { user, ready } = useAuth()
+  const location = useLocation()
   if (!ready) return <div className="state-card">Loading your account…</div>
-  if (!user) return <Navigate to="/login" replace />
+  if (!user) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />
   if (admin && !hasAdminAccess(user)) return <Navigate to="/" replace />
   if (adminModule && !canAccessAdminModule(user, adminModule)) return <Navigate to="/admin" replace />
   if (adminRoles && !adminRoles.includes(user?.role)) return <Navigate to="/admin" replace />
@@ -37,11 +41,14 @@ function Guard({ admin = false, adminModule, adminRoles, children }) {
 }
 
 export default function App() {
-  return <Routes><Route element={<StoreLayout />}>
+  return <Suspense fallback={<div className="state-card">Loading page…</div>}><Routes><Route element={<StoreLayout />}>
     <Route index element={<Home />} />
+    <Route path="categories" element={<Categories />} />
+    <Route path="wallet" element={<Wallet />} />
     <Route path="products" element={<Products />} />
     <Route path="products/:id" element={<ProductDetail />} />
     <Route path="cart" element={<Cart />} />
+    <Route path="demo-basket" element={<DemoBasket />} />
     <Route path="delivery-info" element={<Navigate to="/delivery-policy" replace />} />
     <Route path="terms-and-conditions" element={<Suspense fallback={<div className="state-card">Loading policy…</div>}><PolicyPage policy="terms" /></Suspense>} />
     <Route path="privacy-policy" element={<Suspense fallback={<div className="state-card">Loading policy…</div>}><PolicyPage policy="privacy" /></Suspense>} />
@@ -51,7 +58,7 @@ export default function App() {
     <Route path="checkout" element={<Guard><Checkout /></Guard>} />
     <Route path="login" element={<Login />} />
     <Route path="register" element={<Register />} />
-    <Route path="account" element={<Guard><Account /></Guard>} />
+    <Route path="account" element={<Account />} />
     <Route path="account/:section" element={<Guard><AccountServices /></Guard>} />
     <Route path="blogs" element={<AccountServices />} />
     <Route path="blogs/:slug" element={<AccountServices />} />
@@ -63,8 +70,9 @@ export default function App() {
   <Route path="admin" element={<Guard admin><AdminLayout /></Guard>}>
     <Route index element={<Admin />} />
     <Route path="orders" element={<Guard adminModule="orders"><AdminOrders /></Guard>} />
+    <Route path="orders/:id" element={<Guard adminModule="orders"><OrderDetail admin /></Guard>} />
     <Route path="products" element={<Guard adminModule="products"><AdminProducts /></Guard>} />
-    <Route path="categories" element={<Guard adminModule="products"><AdminProducts /></Guard>} />
+    <Route path="categories" element={<Guard adminModule="products"><Navigate to="/admin/products" replace /></Guard>} />
     <Route path="customers" element={<Guard adminModule="customers"><AdminCustomers /></Guard>} />
     <Route path="staff" element={<Guard adminRoles={['admin', 'super_admin']}><AdminStaff /></Guard>} />
     <Route path="referrals" element={<Guard adminModule="referrals"><AdminReferrals /></Guard>} />
@@ -72,5 +80,5 @@ export default function App() {
     <Route path="services" element={<AdminServices />} />
     <Route path="services/:module" element={<AdminServices />} />
   </Route>
-  </Routes>
+  </Routes></Suspense>
 }

@@ -1,3 +1,4 @@
+from django.utils import timezone
 from collections import defaultdict
 from decimal import Decimal
 
@@ -14,7 +15,7 @@ from apps.accounts.models import User
 from apps.catalog.permissions import IsStoreAdmin, allowed_admin_module
 from apps.customer_services.models import AdminAuditEntry
 from .models import Referral, ReferralLevelRule, ReferralProgram, ReferralReward, WalletLedger
-from .services import qualifying_self_purchase_total
+from .services import qualifying_self_purchase_total, effective_commission_rates, qualification_window, settle_pending_commissions, pending_commission_summary, expire_pending_commissions
 from .serializers import (
     AdminWalletAdjustmentSerializer,
     AdminWalletLedgerSerializer,
@@ -116,7 +117,11 @@ class ReferralMeView(APIView):
 
     def get(self, request):
         program = ReferralProgram.current()
-        self_purchase_total = qualifying_self_purchase_total(request.user, program)
+        settle_pending_commissions(request.user)
+        pending = pending_commission_summary(request.user)
+        at = timezone.now()
+        start, end = qualification_window(program, at)
+        self_purchase_total = qualifying_self_purchase_total(request.user, program, at=at)
         threshold = program.qualification_threshold
         referral_levels = referral_level_counts(request.user.pk, min(program.max_depth, 5))
         wallet_entries = WalletLedger.objects.filter(customer=request.user).order_by("-created_at")[:100]
@@ -125,6 +130,10 @@ class ReferralMeView(APIView):
             "referral_code": request.user.referral_code,
             "referral_url": f"/register?ref={request.user.referral_code}",
             "qualification_threshold": threshold,
+            "qualification_period": program.qualification_period,
+            "qualification_period_start": start,
+            "qualification_period_end": end,
+            "qualification_remaining": max(Decimal("0.00"), threshold - self_purchase_total),
             "qualifying_self_purchase_total": self_purchase_total,
             "qualification_progress_percent": min(
                 100,
@@ -132,20 +141,11 @@ class ReferralMeView(APIView):
             ),
             "is_qualified": self_purchase_total >= threshold,
             "commission_category_scope": program.category_scope,
-            "commission_rates": [
-                {
-                    "level": rule.level,
-                    "reward_type": rule.reward_type,
-                    "amount": rule.amount,
-                    "category_id": rule.category_id,
-                    "category_name": rule.category.name if rule.category_id else None,
-                }
-                for rule in ReferralLevelRule.objects.filter(
-                    program=program, active=True, level__lte=min(program.max_depth, 5),
-                ).select_related("category").order_by("level", "category_id")
-            ],
+            "commission_rates": effective_commission_rates(program),
             "network_levels": referral_levels,
             "wallet_balance": wallet_balance,
+            "pending_commissions": pending["amount"] or Decimal("0.00"),
+            "pending_next_expiry": pending["next_expiry"],
             "wallet_transactions": wallet_entries,
             "rewards": ReferralReward.objects.filter(recipient=request.user).select_related("order").order_by("-created_at")[:100],
         }
@@ -157,6 +157,7 @@ class ReferralRewardsView(APIView):
     serializer_class = CustomerReferralRewardSerializer
 
     def get(self, request):
+        settle_pending_commissions(request.user)
         rewards = ReferralReward.objects.filter(recipient=request.user).select_related("order").order_by("-created_at")
         return Response(CustomerReferralRewardSerializer(rewards, many=True).data)
 
@@ -165,10 +166,15 @@ class ReferralWalletView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
+        settle_pending_commissions(request.user)
+        pending = pending_commission_summary(request.user)
         entries = WalletLedger.objects.filter(customer=request.user).order_by("-created_at")
         balance = entries.aggregate(balance=Sum("amount"))["balance"] or Decimal("0.00")
         return Response({
             "balance": balance,
+            "pending_commissions": pending["amount"] or Decimal("0.00"),
+            "pending_next_expiry": pending["next_expiry"],
+            "spending_enabled": ReferralProgram.current().wallet_spending_enabled,
             "currency": "INR",
             "transactions": WalletLedgerSerializer(entries[:100], many=True).data,
         })
@@ -180,11 +186,38 @@ class ReferralPagePagination(PageNumberPagination):
     max_page_size = 100
 
 
+class CustomerNetworkView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        program = ReferralProgram.current()
+        levels = referral_level_map(request.user.pk, program.max_depth)
+        requested = request.query_params.get("level")
+        if requested:
+            try:
+                selected = int(requested)
+            except ValueError:
+                return Response({"detail": "Invalid referral level."}, status=400)
+            if not 1 <= selected <= program.max_depth:
+                return Response({"detail": "Level exceeds the configured depth."}, status=400)
+            levels = {key: level for key, level in levels.items() if level == selected}
+        customers = User.objects.filter(pk__in=levels).order_by("date_joined", "pk")
+        paginator = ReferralPagePagination()
+        page = paginator.paginate_queryset(customers, request, view=self)
+        rewards = dict(ReferralReward.objects.filter(recipient=request.user, referral__referred_id__in=[c.pk for c in page], status="credited").values("referral__referred_id").annotate(total=Sum("amount")).values_list("referral__referred_id", "total"))
+        return paginator.get_paginated_response([{
+            "id": customer.pk, "name": customer.first_name or "Member",
+            "level": levels[customer.pk], "joined": customer.date_joined,
+            "commission_earned": rewards.get(customer.pk, Decimal("0.00")),
+        } for customer in page])
+
+
 class AdminReferralsView(APIView):
     permission_classes = [ReferralAdminPermission]
     serializer_class = ReferralSerializer
 
     def get(self, request):
+        expire_pending_commissions()
         referrals = Referral.objects.select_related(
             "referrer", "referred", "qualifying_order",
         ).prefetch_related("rewards").order_by("-created_at")
@@ -309,6 +342,7 @@ class AdminReferralNetworkDetailView(APIView):
     permission_classes = [ReferralAdminPermission]
 
     def get(self, request, customer_id):
+        expire_pending_commissions()
         customer = User.objects.filter(pk=customer_id, role=User.Role.CUSTOMER).first()
         if not customer:
             raise NotFound("Customer not found.")
@@ -368,6 +402,7 @@ class AdminReferralStatsView(APIView):
 
     def get(self, request):
         program = ReferralProgram.current()
+        expire_pending_commissions()
         referrals = list(Referral.objects.values_list("referrer_id", "referred_id", "status"))
         parent = {referred_id: referrer_id for referrer_id, referred_id, _ in referrals}
         level_counts = defaultdict(int)
@@ -398,7 +433,7 @@ class AdminReferralStatsView(APIView):
             "members_by_level": [{"level": level, "count": level_counts[level]} for level in range(1, min(program.max_depth, 5) + 1)],
             "active_referrals": active_referrals,
             "inactive_referrals": inactive_referrals,
-            "pending_rewards": reward_counts.get(ReferralReward.Status.PENDING, 0) + Referral.objects.filter(status=Referral.Status.PENDING).count(),
+            "pending_rewards": reward_counts.get(ReferralReward.Status.PENDING, 0),
             "credited_rewards": reward_counts.get(ReferralReward.Status.CREDITED, 0),
             "reversed_rewards": reward_counts.get(ReferralReward.Status.REVERSED, 0),
             "ineligible_rewards": reward_counts.get(ReferralReward.Status.INELIGIBLE, 0),

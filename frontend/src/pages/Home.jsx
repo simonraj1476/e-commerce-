@@ -1,37 +1,47 @@
-import { ArrowRight, BadgePercent, Leaf, Sparkles } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { ArrowRight, BadgeIndianRupee, MapPin, ShoppingBag } from 'lucide-react'
+import { Link, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import api, { errorMessage } from '../services/api'
-import { ErrorState, Loading, ProductCard } from '../components/Shared'
-import PolicyLink from '../components/PolicyLink'
-import { useCart } from '../context/CartContext'
+import { ErrorState, ProductCard } from '../components/Shared'
+import { ProductSkeletons } from '../components/StorefrontTools'
+import CategoryVisual from '../components/CategoryVisual'
+import ShoppingHero from '../components/ShoppingHero'
+import StorePromotions from '../components/StorePromotions'
 
 export default function Home() {
+  const { categories = [] } = useOutletContext()
   const [products, setProducts] = useState([])
-  const [categories, setCategories] = useState([])
-  const [campaigns, setCampaigns] = useState([])
-  const [storeSettings, setStoreSettings] = useState(null)
-  const [storeSettingsError, setStoreSettingsError] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const { add } = useCart()
+  const [retry, setRetry] = useState(0)
+  const navigate = useNavigate()
+  const location = useLocation()
   useEffect(() => {
-    Promise.all([api.get('/products/?page_size=8'), api.get('/categories/')])
-      .then(([productResponse, categoryResponse]) => {
-        setProducts(productResponse.data.results || productResponse.data)
-        setCategories(categoryResponse.data.results || categoryResponse.data)
-      }).catch((e) => setError(errorMessage(e))).finally(() => setLoading(false))
-    api.get('/homepage-banners/').then(({ data }) => setCampaigns(Array.isArray(data) ? data : [])).catch(() => setCampaigns([]))
-    api.get('/system-settings/public/').then(({ data }) => setStoreSettings(data)).catch((e) => setStoreSettingsError(errorMessage(e)))
-  }, [])
-  const campaign = campaigns[0]
-  return <>
-    {campaign && <section className="homepage-campaign"><div className="wrap homepage-campaign-inner">{campaign.image_url && <img src={campaign.image_url} alt="" /> }<div className="homepage-campaign-copy"><span className="eyebrow">STORE OFFER</span><h2>{campaign.title}</h2>{campaign.subtitle && <p>{campaign.subtitle}</p>}{campaign.target_url && <Link className="button white" to={campaign.target_url}>Explore offer <ArrowRight size={16} /></Link>}</div></div></section>}
-    <section className="hero"><div className="wrap hero-inner"><div className="hero-copy"><span className="hero-kicker"><Sparkles size={15} /> YOUR NEIGHBOURHOOD GROCERY, ONLINE</span><h1>Good food.<br /><em>Good days.</em></h1><p>Everyday essentials and fresh favourites, brought right to your doorstep.</p><Link className="button white" to="/products">Start shopping <ArrowRight size={17} /></Link><div className="hero-trust"><span><Leaf size={16} /> Carefully picked</span><span><BadgePercent size={16} /> Great everyday value</span></div></div><div className="hero-art"><div className="produce-orbit">🥬</div><div className="produce-main">🥑</div><div className="produce-side">🍊</div><div className="hero-note">Fresh from our<br />market to you</div></div><div className="hero-blob" /></div></section>
-    <section className="wrap section category-section"><div className="section-heading"><div><span className="eyebrow">SHOP BY AISLE</span><h2>Good things, grouped</h2></div><Link to="/products" className="text-link">See all <ArrowRight size={15} /></Link></div><div className="category-grid">{categories.slice(0, 7).map((category, index) => <Link to={`/products?category=${category.id}`} className={`category-tile category-${index % 5}`} key={category.id}><span>{['🥬', '🌾', '🥛', '🍪', '🥤', '🧼', '🧴'][index]}</span><strong>{category.name}</strong></Link>)}</div></section>
-    <section className="section products-section"><div className="wrap"><div className="section-heading"><div><span className="eyebrow">A FEW CUSTOMER FAVOURITES</span><h2>Everyday essentials</h2></div><Link to="/products" className="text-link">Browse all products <ArrowRight size={15} /></Link></div>{error ? <ErrorState message={error} /> : loading ? <Loading /> : <div className="product-grid">{products.slice(0, 4).map((product) => <ProductCard key={product.id} product={product} onAdd={add} />)}</div>}</div></section>
-    <section className="wrap section"><div className="promo-card"><div><span className="eyebrow">PANDIYAN STORE</span><h2>{storeSettings?.store_name || 'Pandiyan Store'}</h2><p>{storeSettings?.store_location || 'Theni, Tamil Nadu, India'} · Call {storeSettings?.contact_phone || '8072661435'}</p><p>Delivery to PIN codes {(storeSettings?.delivery_pin_codes || ['625531', '625534']).join(' and ')}. Minimum order ₹{Number(storeSettings?.minimum_order_value ?? 300)}; delivery ₹{Number(storeSettings?.delivery_fee ?? 30)}, free only above ₹{Number(storeSettings?.free_delivery_threshold ?? 1000)}.</p><p>{storeSettings?.business_hours || 'Every day, 9:00 AM to 9:00 PM'}</p>{storeSettingsError && <p className="fine-print" role="status">{storeSettingsError}</p>}<PolicyLink className="button primary" policy="delivery">Delivery information</PolicyLink></div></div></section>
-    <section className="wrap section promo-row"><div className="promo-card"><div className="promo-icon"><Leaf /></div><div><span className="eyebrow">SHARE THE GOODNESS</span><h2>Groceries are better together.</h2><p>Invite a friend. When they complete a qualifying first order, you both get wallet credit.</p><Link to="/referrals" className="button primary">Explore referrals <ArrowRight size={16} /></Link></div><div className="promo-decoration">✳</div></div></section>
-    <section className="wrap trust-row"><div><b>01</b><span><strong>Quality you can feel good about</strong><small>Everyday favourites, thoughtfully selected</small></span></div><div><b>02</b><span><strong>Shopping made simple</strong><small>Find your essentials without the fuss</small></span></div><div><b>03</b><span><strong>At your convenience</strong><small>Choose what works for your household</small></span></div></section>
-  </>
+    if (new URLSearchParams(location.search).has('search')) navigate(`/products${location.search}`, { replace: true })
+  }, [location.search, navigate])
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true); setError('')
+    api.get('/products/', { params: { page_size: 24 }, signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setProducts(data.results || data) })
+      .catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)) })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [retry])
+  const deals = products.filter(p => !p.mrp_is_sample && Number(p.mrp) > Number(p.price)).sort((a, b) => (Number(b.mrp) - Number(b.price)) / Number(b.mrp) - (Number(a.mrp) - Number(a.price)) / Number(a.mrp))
+  const featured = products.filter(p => p.is_featured)
+  const shelves = [
+    { title: 'Your everyday picks', caption: 'Little things that keep your day going.', items: (featured.length ? featured : products).slice(0, 6) },
+    ...(deals.length ? [{ title: 'A little more value', caption: 'Good finds, priced below MRP.', items: deals.slice(0, 6) }] : []),
+  ]
+  return <div className="quick-home wrap">
+    <ShoppingHero />
+    <StorePromotions categories={categories} />
+    <section className="quick-categories" aria-labelledby="category-heading"><div className="quick-section-heading"><div><span className="section-kicker">A LITTLE OF EVERYTHING</span><h2 id="category-heading">What’s on your list?</h2></div><Link to="/products">See all <ArrowRight size={17} /></Link></div>
+      <nav className="visual-categories" aria-label="Shop by category"><Link to="/products"><span className="category-visual category-all"><ShoppingBag size={30} /></span><strong>Shop all</strong></Link>{categories.map(category => <Link key={category.id} to={`/products?category=${category.id}`}><CategoryVisual name={category.name} /><strong>{category.name}</strong></Link>)}</nav>
+    </section>
+    {error ? <div className="shop-load-error"><ErrorState message={error} /><button className="button secondary" onClick={() => setRetry(v => v + 1)}>Try again</button></div> : loading ? <ProductSkeletons /> : !products.length ? <div className="empty-state"><ShoppingBag size={34} /><h2>We’re stocking the shelves</h2><p>Check back soon for your everyday essentials.</p><Link className="button primary" to="/products">Explore the store</Link></div> : shelves.map(shelf => <section className="quick-shelf" key={shelf.title}><div className="quick-section-heading"><div><h2>{shelf.title}</h2><p>{shelf.caption}</p></div><Link to="/products">See all <ArrowRight size={17} /></Link></div><div className="product-grid">{shelf.items.map(p => <ProductCard key={p.id} product={p} />)}</div></section>)}
+    <Link to="/referrals" className="quick-referral"><span className="referral-symbol"><ShoppingBag size={28} /></span><div><span className="section-kicker">GOOD THINGS ARE BETTER SHARED</span><h2>Your store. Your people. Your rewards.</h2><p>Invite your friends and explore our referral programme.</p></div><span className="referral-link">Discover rewards <ArrowRight size={18} /></span></Link>
+    <div className="quick-trust"><div><ShoppingBag /><span><strong>One store. All your essentials.</strong><small>Groceries, home and personal care.</small></span></div><div><MapPin /><span><strong>Rooted in your neighbourhood.</strong><small>Serving our community in Theni.</small></span></div><div><BadgeIndianRupee /><span><strong>Simple, everyday value.</strong><small>Clear prices. Savings shown upfront.</small></span></div></div>
+  </div>
 }
